@@ -555,6 +555,22 @@ function getUltimaCarga(exNome){
   return last.series[last.series.length-1].kg;
 }
 
+// o que ele fez NA MESMA SÉRIE na última vez que treinou este exercício.
+// pula a sessão de hoje (não serve de referência) e pula sessões onde aquela
+// série não foi registrada, caindo pra sessão anterior.
+function getUltimaSerie(exNome,s){
+  var hist=cargaHist[exNome];
+  if(!hist||!hist.length)return null;
+  for(var i=hist.length-1;i>=0;i--){
+    if(hist[i].data===hoje())continue;
+    var ser=hist[i].series||[];
+    for(var j=0;j<ser.length;j++){
+      if(Number(ser[j].s)===Number(s)&&ser[j].kg)return {kg:ser[j].kg,reps:ser[j].reps,data:hist[i].data};
+    }
+  }
+  return null;
+}
+
 // recorde do exercício: maior carga já registrada (com as reps daquela série)
 function getRecorde(exNome){
   var hist=cargaHist[exNome];
@@ -765,7 +781,7 @@ function salvarDiario(){
 
 // ── TREINO ───────────────────────────────────────────────────────────────────
 var treinoAtivo=null,treinoLogs={},openEx=-1;
-var timerVal=0,timerRunning=false,timerInterval=null;
+var timerVal=0,timerRunning=false,timerInterval=null,timerEnd=0,timerTotal=0;
 var treinoStart=null,treinoElapsed=0,treinoClockIv=null;
 var recordesNovos={};   // {exNome: carga} — recordes batidos nesta sessão
 
@@ -887,7 +903,9 @@ async function manterTelaAcesa(){
 }
 function liberarTela(){try{if(wakeLockRef){wakeLockRef.release();wakeLockRef=null;}}catch(e){}}
 document.addEventListener("visibilitychange",function(){
-  if(document.visibilityState==="visible"&&treinoAtivo&&!wakeLockRef)manterTelaAcesa();
+  if(document.visibilityState!=="visible")return;
+  if(treinoAtivo&&!wakeLockRef)manterTelaAcesa();
+  if(timerRunning)tickTimer();   // voltou pro app: corrige o descanso na hora
 });
 // avisa antes de sair no meio do treino
 window.addEventListener("beforeunload",function(e){
@@ -1027,9 +1045,9 @@ function renderTreinoExec(){
   h+='<div style="display:flex;gap:8px">';
   h+='<button onclick="startTimer('+t1+')" style="padding:12px 18px;background:#f9731622;color:#f97316;border-radius:12px;border:1px solid #f9731644;cursor:pointer;font-size:14px;font-weight:800">'+t1+'s</button>';
   h+='<button onclick="startTimer('+t2+')" style="padding:12px 18px;background:#f9731622;color:#f97316;border-radius:12px;border:1px solid #f9731644;cursor:pointer;font-size:14px;font-weight:800">'+t2+'s</button>';
-  if(timerRunning)h+='<button onclick="stopTimer()" style="padding:12px 14px;background:#243324;color:#7a9a7a;border-radius:12px;border:none;cursor:pointer">✕</button>';
+  h+='<button id="timer-stop" onclick="cancelarDescanso()" style="display:'+(timerRunning?"block":"none")+';padding:12px 14px;background:#243324;color:#7a9a7a;border-radius:12px;border:none;cursor:pointer">✕</button>';
   h+='</div></div>';
-  if(timerRunning)h+='<div style="margin-top:12px">'+bar(timerVal,t2,4,"#4ade80","#f97316")+'</div>';
+  h+='<div id="timer-bar" style="margin-top:12px;display:'+(timerRunning?"block":"none")+'">'+(timerRunning?bar(timerVal,timerTotal||t2,4,"#4ade80","#f97316"):"")+'</div>';
   h+='</div></div>';
 
   // exercícios
@@ -1079,12 +1097,22 @@ function renderTreinoExec(){
       // séries
       for(var s=1;s<=e.s;s++){
         var done=!!logEx[s];
-        var sugestao=ultimaCarga?ultimaCarga:"";
-        h+='<div style="display:flex;align-items:center;gap:6px;margin-bottom:8px">';
+        var ultSerie=getUltimaSerie(nomeReal,s);           // o que ele fez NESTA série na última vez
+        var sugestao=ultSerie?ultSerie.kg:(ultimaCarga||"");
+        h+='<div style="margin-bottom:8px">';
+        h+='<div style="display:flex;align-items:center;gap:6px">';
         h+='<div style="width:26px;height:26px;border-radius:7px;background:'+(done?"#4ade8022":"#243324")+';border:1.5px solid '+(done?"#4ade80":"#3d5a3d")+';display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;color:'+(done?"#4ade80":"#7a9a7a")+';flex-shrink:0">'+(done?"✓":s)+'</div>';
         h+='<input type="number" placeholder="'+(sugestao?sugestao+unidadePeso():unidadePeso())+'" id="scarga-'+i+'-'+s+'" value="'+(logEx[s]?logEx[s].kg:"")+'" style="width:72px;background:#0a0f0a;border:1px solid '+(sugestao&&!logEx[s]?"#fbbf2444":"#243324")+';border-radius:9px;padding:9px 6px;font-size:16px;font-family:monospace;color:#eef5ee;outline:none;text-align:center;flex-shrink:0"/>';
         h+='<input type="number" placeholder="reps" id="sreps-'+i+'-'+s+'" value="'+(logEx[s]?logEx[s].reps:"")+'" style="width:72px;background:#0a0f0a;border:1px solid #243324;border-radius:9px;padding:9px 6px;font-size:16px;font-family:monospace;color:#eef5ee;outline:none;text-align:center;flex-shrink:0"/>';
         h+='<button onclick="logSerie('+i+',\''+nomeReal+'\','+s+')" style="flex:1;padding:9px 6px;background:'+(done?"#4ade8022":"#f97316")+';color:'+(done?"#4ade80":"#0a0f0a")+';border-radius:9px;border:none;cursor:pointer;font-size:13px;font-weight:800">OK</button>';
+        h+='</div>';
+        // referência: carga e reps desta mesma série na última vez
+        if(ultSerie){
+          h+='<div style="font-size:10px;color:#7a9a7a;margin:4px 0 0 32px;letter-spacing:.02em">última vez '+
+             '<span style="color:#fbbf24;font-weight:800;font-family:monospace">'+ultSerie.kg+unidadePeso()+'</span>'+
+             (ultSerie.reps?' × <span style="color:#eef5ee;font-weight:700;font-family:monospace">'+ultSerie.reps+'</span> reps':'')+
+             '</div>';
+        }
         h+='</div>';
       }
       // comentário
@@ -1163,18 +1191,45 @@ function concluirTreino(){
     '<button class="btn-main" style="width:auto;padding:14px 40px" onclick="renderTreinoList()">Voltar</button></div>';
 }
 
+// O descanso conta pelo RELÓGIO (timestamp), não somando -1 por segundo: o Android
+// congela os timers quando o app vai pro fundo, então somar perdia tempo. Assim,
+// ao voltar pro app o número já está certo.
 function startTimer(s){
-  stopTimer();timerVal=s;timerRunning=true;
-  timerInterval=setInterval(function(){
-    timerVal--;
-    var el=document.getElementById("timer-display");
-    if(el){el.textContent=timerVal>0?timerVal+"s":"—";el.className="timer-big "+(timerVal>0?"run":"");}
-    if(timerVal<=0){stopTimer();if(curPage==="treino")renderTreinoExec();}
-  },1000);
-  var el=document.getElementById("timer-display");
-  if(el){el.textContent=timerVal+"s";el.className="timer-big run";}
+  clearInterval(timerInterval);
+  timerVal=s;timerTotal=s;timerRunning=true;timerEnd=Date.now()+s*1000;
+  timerInterval=setInterval(tickTimer,250);
+  mostraTimerUI();pintarTimer();
 }
-function stopTimer(){clearInterval(timerInterval);timerRunning=false;timerVal=0;}
+function tickTimer(){
+  var resta=Math.ceil((timerEnd-Date.now())/1000);
+  if(resta<0)resta=0;
+  if(resta===timerVal)return;
+  timerVal=resta;
+  if(timerVal<=0)acabouDescanso(); else pintarTimer();
+}
+function pintarTimer(){
+  var el=document.getElementById("timer-display");
+  if(el){el.textContent=timerVal>0?timerVal+"s":"—";el.className="timer-big "+(timerVal>0?"run":"");}
+  var p=document.getElementById("timer-bar");
+  if(p)p.innerHTML=timerRunning?bar(timerVal,timerTotal||1,4,"#4ade80","#f97316"):"";
+}
+// acabou o descanso: VIBRA o celular. Não re-renderiza a tela toda — se ele já
+// estiver digitando a carga da próxima série, o valor digitado não se perde.
+function acabouDescanso(){
+  stopTimer();vibrar([400,150,400,150,400]);
+  pintarTimer();escondeTimerUI();
+}
+function cancelarDescanso(){stopTimer();pintarTimer();escondeTimerUI();}
+function vibrar(padrao){try{if(navigator.vibrate)navigator.vibrate(padrao);}catch(e){}}
+function mostraTimerUI(){
+  var b=document.getElementById("timer-stop");if(b)b.style.display="block";
+  var p=document.getElementById("timer-bar");if(p)p.style.display="block";
+}
+function escondeTimerUI(){
+  var b=document.getElementById("timer-stop");if(b)b.style.display="none";
+  var p=document.getElementById("timer-bar");if(p)p.style.display="none";
+}
+function stopTimer(){clearInterval(timerInterval);timerInterval=null;timerRunning=false;timerVal=0;timerEnd=0;}
 
 // ── ALONGAMENTO ──────────────────────────────────────────────────────────────
 var alongGrupo=null,alongDone={},alongTimer=0,alongRunning=false,alongIv=null,openMove=-1;
